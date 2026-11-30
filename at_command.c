@@ -710,7 +710,8 @@ EXPORT_DEF int at_enqueue_ping(struct cpvt *cpvt)
  * \param cpvt -- cpvt structure
  * \return 0 on success
  *
- * Signal, IMS (VoLTE) registration, serving network and cell, and SIM SMS storage. A command
+ * Signal, IMS (VoLTE) registration, serving network and cell, and SIM SMS storage; also the voice
+ * channel (AT+QPCMV?) while the init query has not found it. A command
  * the module answers with ERROR is not sent again until the device reconnects. IMS state comes
  * from AT+CIREG? (3GPP) or, on firmware without it (e.g. EC20CEFAGR08A03M4G), AT+QCFG="ims".
  */
@@ -724,7 +725,11 @@ EXPORT_DEF int at_enqueue_status_poll(struct cpvt *cpvt)
 	static const char cmd_cpms_q[] = "AT+CPMS?\r";
 	static const char cmd_qcfg_ims[] = "AT+QCFG=\"ims\"\r";
 	static const char cmd_qeng[] = "AT+QENG=\"servingcell\"\r";
+	static const char cmd_qpcmv[] = "AT+QPCMV?\r";
 	static const at_queue_cmd_t st_cmds[] = {
+		/* voice channel query again while it is missing: at init the module can answer ERROR
+		 * (still settling after the reset), which otherwise refuses every call until a restart */
+		ATQ_CMD_DECLARE_STF(CMD_AT_CVOICE, RES_OK, cmd_qpcmv, ATQ_CMD_FLAG_IGNORE | ATQ_CMD_FLAG_SUPPRESS_ERROR),
 		ATQ_CMD_DECLARE_STF(CMD_AT_CSQ, RES_OK, cmd_csq, ATQ_CMD_FLAG_IGNORE | ATQ_CMD_FLAG_SUPPRESS_ERROR),
 		ATQ_CMD_DECLARE_STF(CMD_AT_QCCID, RES_OK, cmd_qccid, ATQ_CMD_FLAG_IGNORE | ATQ_CMD_FLAG_SUPPRESS_ERROR),
 		ATQ_CMD_DECLARE_STF(CMD_AT_CIREG, RES_OK, cmd_cireg, ATQ_CMD_FLAG_IGNORE | ATQ_CMD_FLAG_SUPPRESS_ERROR),
@@ -742,6 +747,10 @@ EXPORT_DEF int at_enqueue_status_poll(struct cpvt *cpvt)
 	{
 		switch (st_cmds[in].cmd)
 		{
+			case CMD_AT_CVOICE:
+				if (pvt->has_voice || pvt->is_simcom)
+					continue;
+				break;
 			case CMD_AT_QCCID:
 				if (pvt->no_qccid || pvt->iccid[0])
 					continue;

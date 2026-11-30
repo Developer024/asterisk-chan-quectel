@@ -685,6 +685,31 @@ static void* do_monitor_phone (void* data)
 			goto e_restart;
 		}
 
+		/* A ring / dialing / call waiting flag with no call channel left (the module never reported
+		 * how a call set-up ended) refuses every new call ("can not make call at this moment") and
+		 * stops the status poll. After 30 s without any channel, clear it and read the call list. */
+		if (pvt->initialized && PVT_NO_CHANS(pvt) && (pvt->ring || pvt->dialing || pvt->cwaiting))
+		{
+			time_t now = time(NULL);
+			if (!pvt->stale_call_since)
+				pvt->stale_call_since = now;
+			else if (now - pvt->stale_call_since >= 30)
+			{
+				ast_log (LOG_WARNING, "[%s] No call channel for 30 s but the state was %s: cleared\n", PVT_ID(pvt),
+					pvt->dialing ? "dialing" : pvt->ring ? "ring" : "call waiting");
+				pvt->ring = 0;
+				pvt->dialing = 0;
+				pvt->cwaiting = 0;
+				pvt->stale_call_since = 0;
+				if (at_enqueue_clcc(&pvt->sys_chan))
+					ast_log (LOG_ERROR, "[%s] Error enqueue List Current Calls request\n", PVT_ID(pvt));
+			}
+		}
+		else
+		{
+			pvt->stale_call_since = 0;
+		}
+
 		/* status poll: only while idle, AT commands during a call have caused audio problems */
 		if (CONF_SHARED(pvt, statusinterval) > 0 && pvt->initialized && PVT_NO_CHANS(pvt)
 			&& !pvt->ring && !pvt->dialing && !pvt->cwaiting && !at_queue_head_cmd(pvt))

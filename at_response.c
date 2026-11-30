@@ -227,6 +227,8 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 
 			case CMD_AT_CVOICE:
 				ast_debug (1, "[%s] Quectel has voice support\n", PVT_ID(pvt));
+				if (!pvt->has_voice && pvt->initialized)
+					ast_log (LOG_NOTICE, "[%s] Voice channel available now (AT+QPCMV? failed while initializing)\n", PVT_ID(pvt));
 
 				pvt->has_voice = 1;
                                 pvt->is_simcom = 0;

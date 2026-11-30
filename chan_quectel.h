@@ -193,6 +193,7 @@ typedef struct pvt
 	char			cell_tac[8];			/*!< +QENG "servingcell" tracking area code (hex) */
 	int			cell_pci;			/*!< +QENG "servingcell" physical cell id, -1 unknown */
 	time_t			last_status_poll;		/*!< time of the last status poll, 0 = never */
+	time_t			stale_call_since;		/*!< ring/dialing/cwaiting set while no call channel exists, since; 0 = not */
 	int			rssi;
 	int			linkmode;
 	int			linksubmode;
