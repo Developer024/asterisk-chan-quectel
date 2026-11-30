@@ -74,6 +74,8 @@ ASTERISK_FILE_VERSION(__FILE__, "$Rev: " PACKAGE_REVISION " $")
 #include "error.h"
 #include "errno.h"
 
+static void pvt_check_orphan_calls(struct pvt * pvt);
+
 
 
 
@@ -710,6 +712,8 @@ static void* do_monitor_phone (void* data)
 			pvt->stale_call_since = 0;
 		}
 
+		pvt_check_orphan_calls(pvt);
+
 		/* status poll: only while idle, AT commands during a call have caused audio problems */
 		if (CONF_SHARED(pvt, statusinterval) > 0 && pvt->initialized && PVT_NO_CHANS(pvt)
 			&& !pvt->ring && !pvt->dialing && !pvt->cwaiting && !at_queue_head_cmd(pvt))
@@ -1112,6 +1116,81 @@ EXPORT_DEF void pvt_on_remove_last_channel(struct pvt* pvt)
 #define SET_BIT(dw_array,bitno)		do { (dw_array)[(bitno) >> 5] |= 1 << ((bitno) & 31) ; } while(0)
 #define TEST_BIT(dw_array,bitno)	((dw_array)[(bitno) >> 5] & 1 << ((bitno) & 31))
 #/* */
+/*!
+ * \brief Release the calls the module does not have, whose channel is gone (AT+CLCC listed none)
+ * \param pvt -- pvt structure, locked
+ * \return number of released calls
+ *
+ * Only calls without a channel: Asterisk has already hung them up, so nothing is cut. A call whose
+ * ATD is still queued or not answered is kept (the module cannot list it yet).
+ */
+EXPORT_DEF int pvt_release_orphan_calls(struct pvt * pvt)
+{
+	struct cpvt * cpvt;
+	int released = 0;
+
+restart:
+	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
+	{
+		if (!cpvt->channel && !at_queue_has_pending_dial(pvt, cpvt))
+		{
+			ast_log (LOG_NOTICE, "[%s] Released call idx %d (%s): the module has no such call and its channel is gone\n",
+				PVT_ID(pvt), cpvt->call_idx, call_state2str(cpvt->state));
+			CPVT_RESET_FLAGS(cpvt, CALL_FLAG_NEED_HANGUP);
+			change_channel_state(cpvt, CALL_STATE_RELEASED, 0);	/* frees cpvt */
+			released++;
+			goto restart;
+		}
+	}
+	return released;
+}
+
+/*!
+ * \brief Every 10 s while the queue is idle and a call has no channel: ask AT+CLCC
+ * \param pvt -- pvt structure, locked
+ *
+ * An empty list releases such calls (pvt_release_orphan_calls()). A call the module still lists for
+ * 30 s although Asterisk hung it up is hung up on the module.
+ */
+static void pvt_check_orphan_calls(struct pvt * pvt)
+{
+	struct cpvt * cpvt;
+	time_t now;
+	int orphans = 0;
+
+	if (!pvt->initialized || at_queue_head_cmd(pvt))
+		return;
+	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
+	{
+		if (!cpvt->channel && !at_queue_has_pending_dial(pvt, cpvt))
+			orphans++;
+	}
+	if (!orphans)
+		return;
+
+	now = time(NULL);
+	if (now - pvt->orphan_check < 10)
+		return;
+	pvt->orphan_check = now;
+
+	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
+	{
+		if (cpvt->channel || at_queue_has_pending_dial(pvt, cpvt))
+			continue;
+		if (++cpvt->orphan_checks >= 4)
+		{
+			cpvt->orphan_checks = 0;
+			ast_log (LOG_WARNING, "[%s] Call idx %d (%s) has no channel for 30 s but the module still has it: hanging up\n",
+				PVT_ID(pvt), cpvt->call_idx, call_state2str(cpvt->state));
+			if (at_enqueue_hangup(cpvt, cpvt->call_idx))
+				ast_log (LOG_ERROR, "[%s] Error adding AT+CHUP command to queue\n", PVT_ID(pvt));
+			return;	/* AT+CHUP is followed by AT+CLCC */
+		}
+	}
+	if (at_enqueue_clcc(&pvt->sys_chan))
+		ast_log (LOG_ERROR, "[%s] Error enqueue List Current Calls request\n", PVT_ID(pvt));
+}
+
 EXPORT_DEF int pvt_get_pseudo_call_idx(const struct pvt * pvt)
 {
 	struct cpvt * cpvt;

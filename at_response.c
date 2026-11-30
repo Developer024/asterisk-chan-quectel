@@ -171,6 +171,9 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 {
 	const at_queue_task_t * task = at_queue_head_task (pvt);
 	const at_queue_cmd_t * ecmd = at_queue_task_cmd(task);
+	/* +CLCC lines of a command come before its OK */
+	unsigned clcc_listed = pvt->clcc_listed;
+	pvt->clcc_listed = 0;
 
 	if(!ecmd)
 	{
@@ -198,9 +201,17 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 			case CMD_AT_CHLD_2:
 			case CMD_AT_CHLD_3:
 			case CMD_AT_CSCA:
-			case CMD_AT_CLCC:
 			case CMD_AT_CLIR:
 				ast_debug (3, "[%s] %s sent successfully\n", PVT_ID(pvt), at_cmd2str (ecmd->cmd));
+				break;
+
+			case CMD_AT_CLCC:
+				ast_debug (3, "[%s] %s sent successfully\n", PVT_ID(pvt), at_cmd2str (ecmd->cmd));
+				/* No call at all: at_response_clcc() was not called, so release here the calls whose
+				 * channel is already gone (e.g. hung up right after ATD, or ATD answered ERROR); they
+				 * otherwise stayed for good and every new call was refused. */
+				if (!clcc_listed)
+					pvt_release_orphan_calls(pvt);
 				break;
 
 			case CMD_AT_COPS_INIT:
@@ -445,6 +456,8 @@ static int at_response_error (struct pvt* pvt, at_res_t res)
 {
 	const at_queue_task_t * task = at_queue_head_task(pvt);
 	const at_queue_cmd_t * ecmd = at_queue_task_cmd(task);
+
+	pvt->clcc_listed = 0;
 
 	if (ecmd && (ecmd->res == RES_OK || ecmd->res == RES_CMGR || ecmd->res == RES_SMS_PROMPT))
 	{
@@ -1224,6 +1237,7 @@ static int at_response_clcc (struct pvt* pvt, char* str)
 
 	if (pvt->initialized)
 	{
+		pvt->clcc_listed = 1;
 		/* I think man is good until he proves the reverse */
 		AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
 		{
@@ -1350,12 +1364,13 @@ static int at_response_clcc (struct pvt* pvt, char* str)
 			}
 		}
 
-		/* dead cpvt only here */
-		AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
+		/* dead cpvt only here; not a call whose ATD is not answered yet (the module cannot list it) */
+		AST_LIST_TRAVERSE_SAFE_BEGIN(&pvt->chans, cpvt, entry)
 		{
-			if(!CPVT_TEST_FLAG(cpvt, CALL_FLAG_ALIVE))
+			if(!CPVT_TEST_FLAG(cpvt, CALL_FLAG_ALIVE) && !at_queue_has_pending_dial(pvt, cpvt))
 				change_channel_state(cpvt, CALL_STATE_RELEASED, 0);
 		}
+		AST_LIST_TRAVERSE_SAFE_END;
 	}
 	return 0;
 }

@@ -62,6 +62,7 @@ typedef struct cpvt {
 
 /* TODO: join with flags */
 	unsigned int		dir:1;				/*!< call direction */
+	unsigned char		orphan_checks;			/*!< AT+CLCC asked while this call has no channel but the module still lists it */
 #define CALL_DIR_OUTGOING	0
 #define CALL_DIR_INCOMING	1
 

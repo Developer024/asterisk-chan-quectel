@@ -95,6 +95,8 @@ EXPORT_DECL const at_queue_task_t * at_queue_head_task (const struct pvt * pvt);
 EXPORT_DECL const at_queue_cmd_t * at_queue_head_cmd(const struct pvt * pvt);
 EXPORT_DECL int at_queue_timeout(const struct pvt * pvt);
 EXPORT_DECL int at_queue_run (struct pvt * pvt);
+EXPORT_DECL int at_queue_has_pending_dial (const struct pvt * pvt, const struct cpvt * cpvt);
+EXPORT_DECL int at_queue_drop_unsent_dial (struct pvt * pvt, const struct cpvt * cpvt);
 
 INLINE_DECL at_cmd_suppress_error_t at_cmd_suppress_error_mode(int flags)
 {

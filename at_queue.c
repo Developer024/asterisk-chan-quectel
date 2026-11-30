@@ -317,6 +317,73 @@ EXPORT_DEF int at_queue_insert(struct cpvt * cpvt, at_queue_cmd_t * cmds, unsign
 
 
 
+/*!
+ * \brief Whether an ATD of this call is still in the queue or waiting for its answer
+ * \param pvt -- pvt structure
+ * \param cpvt -- call
+ * \return 1 when the module has not answered the call's ATD yet
+ */
+#/* */
+EXPORT_DEF int at_queue_has_pending_dial (const struct pvt * pvt, const struct cpvt * cpvt)
+{
+	const at_queue_task_t * task;
+	unsigned no;
+
+	AST_LIST_TRAVERSE(&pvt->at_queue, task, entry)
+	{
+		if(task->cpvt != cpvt)
+			continue;
+		for(no = task->cindex; no < task->cmdsno; no++)
+		{
+			if(task->cmds[no].cmd == CMD_AT_D)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/*!
+ * \brief Remove this call's dial tasks that have not been started (not at the head of the queue)
+ * \param pvt -- pvt structure
+ * \param cpvt -- call
+ * \return number of removed tasks; when > 0 the module was never asked to dial this call
+ *
+ * Only the head task can have been written to the module, so any other task is still unsent.
+ */
+#/* */
+EXPORT_DEF int at_queue_drop_unsent_dial (struct pvt * pvt, const struct cpvt * cpvt)
+{
+	at_queue_task_t * task;
+	at_queue_task_t * head = AST_LIST_FIRST (&pvt->at_queue);
+	unsigned no;
+	int dropped = 0;
+
+	AST_LIST_TRAVERSE_SAFE_BEGIN(&pvt->at_queue, task, entry)
+	{
+		if(task != head && task->cpvt == cpvt)
+		{
+			for(no = task->cindex; no < task->cmdsno; no++)
+			{
+				if(task->cmds[no].cmd == CMD_AT_D)
+					break;
+			}
+			if(no < task->cmdsno)
+			{
+				AST_LIST_REMOVE_CURRENT(entry);
+				PVT_STATE(pvt, at_tasks)--;
+				PVT_STATE(pvt, at_cmds) -= task->cmdsno - task->cindex;
+				ast_debug (4, "[%s] drop unsent task with %u command(s) begin with '%s'\n",
+						PVT_ID(pvt), task->cmdsno, at_cmd2str (task->cmds[0].cmd));
+				at_queue_free(task);
+				dropped++;
+			}
+		}
+	}
+	AST_LIST_TRAVERSE_SAFE_END;
+
+	return dropped;
+}
+
 #/* */
 EXPORT_DEF void at_queue_handle_result (struct pvt* pvt, at_res_t res)
 {

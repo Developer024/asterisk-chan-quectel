@@ -422,9 +422,21 @@ static int channel_hangup (struct ast_channel* channel)
 
 		ast_mutex_lock (&pvt->lock);
 
+		int release = 0;
+
 		ast_debug (1, "[%s] Hanging up call idx %d need hangup %d\n", PVT_ID(pvt), cpvt->call_idx, CPVT_TEST_FLAG(cpvt, CALL_FLAG_NEED_HANGUP) ? 1 : 0);
 
-		if (CPVT_TEST_FLAG(cpvt, CALL_FLAG_NEED_HANGUP))
+		if (cpvt->dir == CALL_DIR_OUTGOING && cpvt->state == CALL_STATE_INIT
+			&& (!CPVT_TEST_FLAG(cpvt, CALL_FLAG_NEED_HANGUP) || at_queue_drop_unsent_dial(pvt, cpvt)))
+		{
+			/* ATD was never sent (not queued yet, or still waiting behind another command and now
+			 * dropped): the module has no call, nothing to hang up. Without this the call record stayed
+			 * in INIT for good (every new call refused), or the queued ATD dialed after the hangup. */
+			ast_verb (3, "[%s] Call hung up before it was dialed\n", PVT_ID(pvt));
+			CPVT_RESET_FLAGS(cpvt, CALL_FLAG_NEED_HANGUP);
+			release = 1;
+		}
+		else if (CPVT_TEST_FLAG(cpvt, CALL_FLAG_NEED_HANGUP))
 		{
 			if (at_enqueue_hangup(cpvt, cpvt->call_idx))
 				ast_log (LOG_ERROR, "[%s] Error adding AT+CHUP command to queue, call not terminated!\n", PVT_ID(pvt));
@@ -437,6 +449,8 @@ static int channel_hangup (struct ast_channel* channel)
 
 		/* drop cpvt->channel reference */
 		cpvt->channel = NULL;
+		if (release)
+			change_channel_state(cpvt, CALL_STATE_RELEASED, 0);	/* frees cpvt: no channel */
 		ast_mutex_unlock (&pvt->lock);
 	}
 
