@@ -65,6 +65,7 @@
 	_( AT_DTMF,         "AT^DTMF") \
 	_( AT_QTONEDET,     "AT+QTONEDET") \
 	_( AT_QMIC,         "AT+QMIC") \
+	_( AT_QURCCFG,      "AT+QURCCFG") \
 	_( AT_CEREG,        "AT+CEREG?") \
 	_( AT_CEREG_INIT,   "AT+CEREG=") \
 	_( AT_QCCID,        "AT+QCCID") \

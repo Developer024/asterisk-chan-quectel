@@ -43,6 +43,7 @@ typedef enum {
 	CALL_FLAG_BRIDGE_LOOP	= 64,				/*!< internal, found channel bridged to channel on same device */
 	CALL_FLAG_BRIDGE_CHECK	= 128,				/*!< internal, we already do check for bridge loop */
 	CALL_FLAG_MULTIPARTY	= 256,				/*!< internal, CLCC mpty is 1 */
+	CALL_FLAG_LISTED	= 512,				/*!< internal, AT+CLCC has listed this call as a voice call (it has the module's call idx) */
 } call_flag_t;
 
 
@@ -62,7 +63,7 @@ typedef struct cpvt {
 
 /* TODO: join with flags */
 	unsigned int		dir:1;				/*!< call direction */
-	unsigned char		orphan_checks;			/*!< AT+CLCC asked while this call has no channel but the module still lists it */
+	unsigned char		orphan_checks;			/*!< AT+CLCC listings in a row that still show this call although its channel is gone */
 #define CALL_DIR_OUTGOING	0
 #define CALL_DIR_INCOMING	1
 

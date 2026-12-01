@@ -207,11 +207,15 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 
 			case CMD_AT_CLCC:
 				ast_debug (3, "[%s] %s sent successfully\n", PVT_ID(pvt), at_cmd2str (ecmd->cmd));
-				/* No call at all: at_response_clcc() was not called, so release here the calls whose
-				 * channel is already gone (e.g. hung up right after ATD, or ATD answered ERROR); they
-				 * otherwise stayed for good and every new call was refused. */
+				/* the listing is complete: settle the calls it does not show as voice calls (data
+				 * calls do not count). With no +CLCC line at all, at_response_clcc() was not called. */
 				if (!clcc_listed)
-					pvt_release_orphan_calls(pvt);
+				{
+					struct cpvt * cpvt;
+					AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
+						CPVT_RESET_FLAGS(cpvt, CALL_FLAG_ALIVE);
+				}
+				pvt_reconcile_calls(pvt);
 				break;
 
 			case CMD_AT_COPS_INIT:
@@ -393,6 +397,9 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 				break;
 			case CMD_AT_QTONEDET:
 				ast_debug (1, "[%s] Module DTMF detection enabled\n", PVT_ID(pvt));
+				break;
+			case CMD_AT_QURCCFG:
+				ast_debug (1, "[%s] URCs routed to the AT port\n", PVT_ID(pvt));
 				break;
 			case CMD_AT_QMIC:
 				ast_debug (1, "[%s] Uplink mic gains set\n", PVT_ID(pvt));
@@ -692,6 +699,10 @@ static int at_response_error (struct pvt* pvt, at_res_t res)
 				log_cmd_response_error(pvt, ecmd, "[%s] Enabling module DTMF detection failed\n", PVT_ID(pvt));
 				break;
 
+			case CMD_AT_QURCCFG:
+				ast_debug (1, "[%s] Module has no URC port setting\n", PVT_ID(pvt));
+				break;
+
 			case CMD_AT_QMIC:
 				log_cmd_response_error(pvt, ecmd, "[%s] Setting uplink mic gains failed\n", PVT_ID(pvt));
 				break;
@@ -916,6 +927,11 @@ static int at_response_orig (struct pvt* pvt, const char* str)
 	pvt->last_dialed_cpvt = NULL;
 	if(!cpvt)
 	{
+		if(pvt_find_cpvt(pvt, call_index))
+		{
+			ast_debug (1, "[%s] ORIG for call idx %d, already known from AT+CLCC\n", PVT_ID(pvt), call_index);
+			return 0;
+		}
 		ast_log (LOG_ERROR, "[%s] ^ORIG '%s' for unknown ATD\n", PVT_ID(pvt), str);
 
 		return 0;
@@ -1218,6 +1234,34 @@ static int start_pbx(struct pvt* pvt, const char * number, int call_idx, call_st
 }
 
 /*!
+ * \brief The call dialed here that +CLCC lists under the module's index
+ * \param pvt -- pvt structure
+ * \param call_idx -- index of an outgoing voice call that no call here has
+ * \return the call, now with that index; NULL if none waits for one
+ *
+ * A dialed call has a made-up index until ^DSCI tells the real one. Some modules never send ^DSCI,
+ * and then only AT+CLCC knows it: the call whose ATD was answered and that was never listed.
+ */
+static struct cpvt * pvt_adopt_dialed_call(struct pvt * pvt, unsigned call_idx)
+{
+	struct cpvt * cpvt;
+
+	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
+	{
+		if (cpvt->dir == CALL_DIR_OUTGOING && cpvt->state == CALL_STATE_INIT
+			&& !CPVT_TEST_FLAG(cpvt, CALL_FLAG_LISTED) && !at_queue_has_pending_dial(pvt, cpvt))
+		{
+			ast_debug (1, "[%s] Dialed call idx %d is the module's call %u\n", PVT_ID(pvt), cpvt->call_idx, call_idx);
+			cpvt->call_idx = call_idx;
+			if (pvt->last_dialed_cpvt == cpvt)
+				pvt->last_dialed_cpvt = NULL;
+			return cpvt;
+		}
+	}
+	return NULL;
+}
+
+/*!
  * \brief Handle +CLCC response
  * \param pvt -- pvt structure
  * \param str -- string containing response (null terminated)
@@ -1253,10 +1297,12 @@ static int at_response_clcc (struct pvt* pvt, char* str)
 				if(mode == CLCC_CALL_TYPE_VOICE && state <= CALL_STATE_WAITING)
 				{
 					cpvt = pvt_find_cpvt(pvt, call_idx);
+					if(!cpvt && dir == CALL_DIR_OUTGOING)
+						cpvt = pvt_adopt_dialed_call(pvt, call_idx);
 					if(cpvt)
 					{
 						/* cpvt alive */
-						CPVT_SET_FLAGS(cpvt, CALL_FLAG_ALIVE);
+						CPVT_SET_FLAGS(cpvt, CALL_FLAG_ALIVE | CALL_FLAG_LISTED);
 						if(dir == cpvt->dir)
 						{
 							if(mpty)
@@ -1276,6 +1322,13 @@ static int at_response_clcc (struct pvt* pvt, char* str)
 							}
 							if(state != cpvt->state)
 							{
+								if(state == CALL_STATE_ACTIVE && cpvt->state != CALL_STATE_ONHOLD)
+								{
+									/* answered, also when no ^DSCI said so */
+									if (!pvt->is_simcom) pvt->t0 = uptime();
+									pvt->call_estb = 1;
+									PVT_STAT(pvt, calls_answered[cpvt->dir]) ++;
+								}
 								change_channel_state(cpvt, state, 0);
 							}
 						}
@@ -1295,6 +1348,9 @@ static int at_response_clcc (struct pvt* pvt, char* str)
 							/* TODO: give dialplan level user tool for checking device is voice enabled or not  */
 							if(start_pbx(pvt, number, call_idx, state) == 0)
 							{
+								struct cpvt * started = pvt_find_cpvt(pvt, call_idx);
+								if(started)
+									CPVT_SET_FLAGS(started, CALL_FLAG_ALIVE | CALL_FLAG_LISTED);
 								PVT_STAT(pvt, in_calls_handled) ++;
 								if(!pvt->has_voice)
 									ast_log (LOG_WARNING, "[%s] pbx started for device not voice capable\n", PVT_ID(pvt));

@@ -194,8 +194,8 @@ typedef struct pvt
 	int			cell_pci;			/*!< +QENG "servingcell" physical cell id, -1 unknown */
 	time_t			last_status_poll;		/*!< time of the last status poll, 0 = never */
 	time_t			stale_call_since;		/*!< ring/dialing/cwaiting set while no call channel exists, since; 0 = not */
-	time_t			orphan_check;			/*!< last AT+CLCC asked for calls whose channel is gone */
-	unsigned int		clcc_listed:1;			/*!< a +CLCC line came for the command now being answered */
+	struct timeval		last_call_poll;			/*!< last AT+CLCC asked to follow the calls (pvt_poll_calls()) */
+	unsigned int		clcc_listed:1;			/*!< a +CLCC block came for the command now being answered */
 	int			rssi;
 	int			linkmode;
 	int			linksubmode;
@@ -288,7 +288,7 @@ EXPORT_DEF int is_sms_inbox_set(const struct pvt* pvt, int index);
 
 EXPORT_DECL void clean_read_data(const char * devname, int fd);
 EXPORT_DECL int pvt_get_pseudo_call_idx(const struct pvt * pvt);
-EXPORT_DECL int pvt_release_orphan_calls(struct pvt * pvt);
+EXPORT_DECL int pvt_reconcile_calls(struct pvt * pvt);
 EXPORT_DECL int ready4voice_call(const struct pvt* pvt, const struct cpvt * current_cpvt, int opts);
 EXPORT_DECL int is_dial_possible(const struct pvt * pvt, int opts);
 

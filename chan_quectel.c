@@ -74,7 +74,7 @@ ASTERISK_FILE_VERSION(__FILE__, "$Rev: " PACKAGE_REVISION " $")
 #include "error.h"
 #include "errno.h"
 
-static void pvt_check_orphan_calls(struct pvt * pvt);
+static void pvt_poll_calls(struct pvt * pvt);
 
 
 
@@ -631,6 +631,7 @@ static void* do_monitor_phone (void* data)
 	char		dev[sizeof(PVT_ID(pvt))];
 	int 		fd;
 	int		read_result = 0;
+	int		poll_wake;
 
 	pvt->timeout = DATA_READ_TIMEOUT;
 	rb_init (&rb, buf, sizeof (buf));
@@ -712,7 +713,7 @@ static void* do_monitor_phone (void* data)
 			pvt->stale_call_since = 0;
 		}
 
-		pvt_check_orphan_calls(pvt);
+		pvt_poll_calls(pvt);
 
 		/* status poll: only while idle, AT commands during a call have caused audio problems */
 		if (CONF_SHARED(pvt, statusinterval) > 0 && pvt->initialized && PVT_NO_CHANS(pvt)
@@ -727,8 +728,17 @@ static void* do_monitor_phone (void* data)
 		}
 
 		t = at_queue_timeout(pvt);
+		poll_wake = 0;
 		if(t < 0)
+		{
 			t = pvt->timeout;
+			/* a call exists: wake every second to follow it with AT+CLCC (pvt_poll_calls()) */
+			if(pvt->initialized && !PVT_NO_CHANS(pvt) && !at_queue_head_cmd(pvt))
+			{
+				t = 1000;
+				poll_wake = 1;
+			}
+		}
 
 		ast_mutex_unlock (&pvt->lock);
 
@@ -738,10 +748,17 @@ static void* do_monitor_phone (void* data)
 			ecmd = at_queue_head_cmd (pvt);
 			if(ecmd)
 			{
+				/* written by another thread while this thread waited: not late yet */
+				if(at_queue_timeout(pvt) > 0)
+				{
+					ast_mutex_unlock (&pvt->lock);
+					continue;
+				}
 				ast_log (LOG_ERROR, "[%s] timedout while waiting '%s' in response to '%s'\n", dev, at_res2str (ecmd->res), at_cmd2str (ecmd->cmd));
 				goto e_cleanup;
 			}
-			at_enqueue_ping(&pvt->sys_chan);
+			if(!poll_wake)
+				at_enqueue_ping(&pvt->sys_chan);
 			ast_mutex_unlock (&pvt->lock);
 			continue;
 		}
@@ -1117,76 +1134,85 @@ EXPORT_DEF void pvt_on_remove_last_channel(struct pvt* pvt)
 #define TEST_BIT(dw_array,bitno)	((dw_array)[(bitno) >> 5] & 1 << ((bitno) & 31))
 #/* */
 /*!
- * \brief Release the calls the module does not have, whose channel is gone (AT+CLCC listed none)
+ * \brief After a complete AT+CLCC listing: settle the calls the module does not list as voice calls
  * \param pvt -- pvt structure, locked
  * \return number of released calls
  *
- * Only calls without a channel: Asterisk has already hung them up, so nothing is cut. A call whose
- * ATD is still queued or not answered is kept (the module cannot list it yet).
+ * Only voice calls count (CALL_FLAG_ALIVE, set by at_response_clcc()): with some SIM cards (China
+ * Telecom VoLTE) the module lists data calls all the time. A call whose ATD is not answered yet is
+ * kept. Released:
+ *  - a call whose channel is gone: Asterisk has already hung it up, nothing is cut;
+ *  - a call the module listed before and has dropped since: it ended on the module although no
+ *    ^DSCI end came (some modules send no call URC at all), so its channel is hung up.
+ * A call still listed ~30 s after its channel is gone is hung up on the module again.
  */
-EXPORT_DEF int pvt_release_orphan_calls(struct pvt * pvt)
+EXPORT_DEF int pvt_reconcile_calls(struct pvt * pvt)
 {
 	struct cpvt * cpvt;
 	int released = 0;
 
-restart:
 	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
 	{
-		if (!cpvt->channel && !at_queue_has_pending_dial(pvt, cpvt))
-		{
-			ast_log (LOG_NOTICE, "[%s] Released call idx %d (%s): the module has no such call and its channel is gone\n",
-				PVT_ID(pvt), cpvt->call_idx, call_state2str(cpvt->state));
-			CPVT_RESET_FLAGS(cpvt, CALL_FLAG_NEED_HANGUP);
-			change_channel_state(cpvt, CALL_STATE_RELEASED, 0);	/* frees cpvt */
-			released++;
-			goto restart;
-		}
-	}
-	return released;
-}
-
-/*!
- * \brief Every 10 s while the queue is idle and a call has no channel: ask AT+CLCC
- * \param pvt -- pvt structure, locked
- *
- * An empty list releases such calls (pvt_release_orphan_calls()). A call the module still lists for
- * 30 s although Asterisk hung it up is hung up on the module.
- */
-static void pvt_check_orphan_calls(struct pvt * pvt)
-{
-	struct cpvt * cpvt;
-	time_t now;
-	int orphans = 0;
-
-	if (!pvt->initialized || at_queue_head_cmd(pvt))
-		return;
-	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
-	{
-		if (!cpvt->channel && !at_queue_has_pending_dial(pvt, cpvt))
-			orphans++;
-	}
-	if (!orphans)
-		return;
-
-	now = time(NULL);
-	if (now - pvt->orphan_check < 10)
-		return;
-	pvt->orphan_check = now;
-
-	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
-	{
-		if (cpvt->channel || at_queue_has_pending_dial(pvt, cpvt))
+		if (!CPVT_TEST_FLAG(cpvt, CALL_FLAG_ALIVE))
 			continue;
-		if (++cpvt->orphan_checks >= 4)
+		if (cpvt->channel)
+			cpvt->orphan_checks = 0;
+		else if (++cpvt->orphan_checks >= 30)
 		{
 			cpvt->orphan_checks = 0;
 			ast_log (LOG_WARNING, "[%s] Call idx %d (%s) has no channel for 30 s but the module still has it: hanging up\n",
 				PVT_ID(pvt), cpvt->call_idx, call_state2str(cpvt->state));
 			if (at_enqueue_hangup(cpvt, cpvt->call_idx))
 				ast_log (LOG_ERROR, "[%s] Error adding AT+CHUP command to queue\n", PVT_ID(pvt));
-			return;	/* AT+CHUP is followed by AT+CLCC */
 		}
 	}
+
+restart:
+	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
+	{
+		if (CPVT_TEST_FLAG(cpvt, CALL_FLAG_ALIVE) || at_queue_has_pending_dial(pvt, cpvt))
+			continue;
+		if (!cpvt->channel)
+			ast_log (LOG_NOTICE, "[%s] Released call idx %d (%s): the module has no such call and its channel is gone\n",
+				PVT_ID(pvt), cpvt->call_idx, call_state2str(cpvt->state));
+		else if (CPVT_TEST_FLAG(cpvt, CALL_FLAG_LISTED))
+			ast_log (LOG_NOTICE, "[%s] Call idx %d (%s) ended on the module: hanging up its channel\n",
+				PVT_ID(pvt), cpvt->call_idx, call_state2str(cpvt->state));
+		else
+			continue;	/* dialed, not listed by the module yet */
+		CPVT_RESET_FLAGS(cpvt, CALL_FLAG_NEED_HANGUP);
+		change_channel_state(cpvt, CALL_STATE_RELEASED, 0);	/* frees cpvt */
+		released++;
+		goto restart;
+	}
+	return released;
+}
+
+/*!
+ * \brief While a call exists, ask AT+CLCC every second (every 3 s once every call is up)
+ * \param pvt -- pvt structure, locked
+ *
+ * The list drives the calls even when the module sends no call URC (^DSCI): it gives a dialed call
+ * the module's index, follows it (dialing, alerting, answered) and shows when it is gone
+ * (pvt_reconcile_calls()).
+ */
+static void pvt_poll_calls(struct pvt * pvt)
+{
+	struct cpvt * cpvt;
+	int interval = 3000;
+	struct timeval now;
+
+	if (!pvt->initialized || PVT_NO_CHANS(pvt) || at_queue_head_cmd(pvt))
+		return;
+	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
+	{
+		if (!cpvt->channel || (cpvt->state != CALL_STATE_ACTIVE && cpvt->state != CALL_STATE_ONHOLD))
+			interval = 1000;
+	}
+	now = ast_tvnow();
+	if (ast_tvdiff_ms(now, pvt->last_call_poll) < interval)
+		return;
+	pvt->last_call_poll = now;
 	if (at_enqueue_clcc(&pvt->sys_chan))
 		ast_log (LOG_ERROR, "[%s] Error enqueue List Current Calls request\n", PVT_ID(pvt));
 }

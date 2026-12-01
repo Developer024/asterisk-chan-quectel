@@ -112,6 +112,7 @@ EXPORT_DEF int at_enqueue_initialization(struct cpvt *cpvt, at_cmd_t from_comman
 {
 	static const char cmd2[] = "AT^DSCI=1\r";
 	static const char cmd3[] = "ATE0\r";
+	static const char cmd3a[] = "AT+QURCCFG=\"urcport\",\"usbat\"\r";
 
 	static const char cmd5[] = "AT+CGMI\r";
 	static const char cmd6[] = "AT+CSCA?\r";
@@ -146,6 +147,7 @@ EXPORT_DEF int at_enqueue_initialization(struct cpvt *cpvt, at_cmd_t from_comman
 		ATQ_CMD_DECLARE_ST(CMD_AT, cmd_at),
 		ATQ_CMD_DECLARE_ST(CMD_AT_Z, cmd2),		/* optional,  reload configuration */
 		ATQ_CMD_DECLARE_ST(CMD_AT_E, cmd3),		/* disable echo */
+		ATQ_CMD_DECLARE_STI(CMD_AT_QURCCFG, cmd3a),	/* optional, call/SMS URCs on this (AT) port; saved by the module */
 		ATQ_CMD_DECLARE_DYN(CMD_AT_U2DIAG),		/* optional, Enable or disable some devices */
 		ATQ_CMD_DECLARE_ST(CMD_AT_CGMI, cmd5),		/* Getting manufacturer info */
 
@@ -561,6 +563,7 @@ EXPORT_DEF int at_enqueue_dial(struct cpvt *cpvt, const char *number, int clir)
 	}
 
 	ATQ_CMD_INIT_DYNI(cmds[cmdsno], CMD_AT_D);
+	cmds[cmdsno].timeout.tv_sec = 20;	/* answer depends on the network; a call is followed every second */
 	cmdsno++;
 
 /* on failed ATD this up held call */
@@ -589,7 +592,7 @@ EXPORT_DEF int at_enqueue_answer(struct cpvt *cpvt)
 {
 	pvt_t* pvt = cpvt->pvt;
 	at_queue_cmd_t cmds[] = {
-		ATQ_CMD_DECLARE_DYN(CMD_AT_A),
+		ATQ_CMD_DECLARE_DYNFT(CMD_AT_A, RES_OK, ATQ_CMD_FLAG_DEFAULT, 20, 0),	/* answer depends on the network */
 //		ATQ_CMD_DECLARE_ST(CMD_AT_DDSETEX, cmd_ddsetex2),
 		};\
 	int count = ITEMS_OF(cmds);
@@ -1008,7 +1011,7 @@ EXPORT_DEF int at_enqueue_hangup(struct cpvt *cpvt, int call_idx)
 	struct pvt* pvt = cpvt->pvt;
 	int err;
 	at_queue_cmd_t cmds[] = {
-		ATQ_CMD_DECLARE_ST(CMD_AT_CHUP, cmd_chup),
+		ATQ_CMD_DECLARE_STFT(CMD_AT_CHUP, RES_OK, cmd_chup, ATQ_CMD_FLAG_DEFAULT, 30, 0),	/* OK once the network released the call: seconds on VoLTE */
 		ATQ_CMD_DECLARE_ST(CMD_AT_CLCC, cmd_clcc),
 		};
 
